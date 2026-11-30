@@ -1,11 +1,14 @@
 # The `review` commit status the org ruleset requires (BIV-1739), following
-# the ship gate's decision for the PR's current commit:
-# - Codex reviewed that commit and found nothing (its summary, or the clean
-#   receipt it posts on a requested re-review): success.
-# - review-bot.mjs marked the commit `review-not-needed` (route safe or
-#   CI-only) and no review was requested for it since (`--review`): success.
-# - Codex has findings on it: failure. Otherwise pending, until Codex reviews
-#   it (`@codex review` after a push).
+# the ship gate's decision for the PR's current commit. The newest decision
+# on that commit wins:
+# - Codex reviewed it and found nothing (its summary, or the clean receipt it
+#   posts on a requested re-review), and nobody asked it to review that commit
+#   again since (review-bot asks again when main moves past the result):
+#   success.
+# - Codex has findings on it: failure.
+# - review-bot.mjs marked it `review-not-needed` (route safe or CI-only) and no
+#   review was ever requested for it (`--review` sticks): success.
+# - Otherwise pending, until Codex reviews it (`@codex review` after a push).
 # Codex code review posts no check of its own (openai/codex#27691).
 #
 # pull_request_target and issue_comment run this file from the default branch
@@ -14,12 +17,13 @@
 # access can edit another's comment; deleting one re-runs the check. Runs for
 # one PR share a group and the newest cancels the rest, so a stale run never
 # writes last. Only PRs into the default branch write: a commit status belongs
-# to the commit, not the PR.
+# to the commit, not the PR, so two open PRs sharing one head commit share it
+# (a known gap, BIV-1739).
 name: review
 
 on:
   pull_request_target:
-    types: [opened, reopened, synchronize]
+    types: [opened, reopened, synchronize, edited]
   issue_comment:
     types: [created, edited, deleted]
 
@@ -46,31 +50,34 @@ jobs:
             query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
               repository(owner: $owner, name: $name) { defaultBranchRef { name } pullRequest(number: $number) {
                 headRefOid baseRefName
-                reviews(last: 100) { nodes { author { login } commit { oid } } }
                 comments(first: 100, after: $endCursor) {
                   pageInfo { hasNextPage endCursor }
-                  nodes { author { login } editor { login } body } } } } }' \
+                  nodes { author { login } editor { login } body createdAt lastEditedAt } } } } }' \
             | jq '.[0].data.repository as $r | {default: $r.defaultBranchRef.name, base: $r.pullRequest.baseRefName,
-                   headRefOid: $r.pullRequest.headRefOid, reviews: $r.pullRequest.reviews.nodes,
-                   comments: [.[].data.repository.pullRequest.comments.nodes[]]}')
+                   headRefOid: $r.pullRequest.headRefOid, comments: [.[].data.repository.pullRequest.comments.nodes[]]}')
           if [[ "$(jq -r '.base == .default' <<<"$pr")" != true ]]; then
             echo "base is not the default branch; the ruleset does not apply"; exit 0
           fi
           head=$(jq -r .headRefOid <<<"$pr")
-          IFS=$'\t' read -r verdict description < <(jq -r --arg head "$head" '
-            def own($login): .comments[] | select(.author.login == $login and (.editor == null or .editor.login == $login)) | .body;
-            ([own("chatgpt-codex-connector") | capture("<!-- codex-review-state:v1 (?<j>\\{.*?\\}) -->")? | .j
-              | (try fromjson catch null) | .code_review? | select(.commit_sha? == $head)] | last) as $codex
-            | ([own("chatgpt-codex-connector")
-              | capture("^<!-- codex-review-receipt:v1 -->\n\nCodex Review: Didn.t find any major issues\\.[^\n]*\n\n\\*\\*Reviewed commit:\\*\\* `(?<c>[0-9a-f]{7,40})`")?
-              | .c | select(. as $c | $head | startswith($c))] | length > 0) as $receipt
-            | ([.reviews[] | select(.author.login == "chatgpt-codex-connector" and .commit.oid == $head)] | length > 0) as $reviewed
-            | ([own("biv-agent") | select(contains("<!-- review-not-needed \($head) -->"))] | length > 0) as $cleared
-            | ([own("biv-agent") | select(contains("<!-- review-bot-request \($head) "))] | length > 0) as $requested
-            | if $codex.status? == "completed" and ($codex.has_any_findings == false or ($receipt and ($reviewed | not)))
-                then ["success", "Codex found no issues in this commit"]
-              elif $cleared and ($requested | not) then ["success", "The ship gate routed this commit: no review needed"]
-              elif $codex.status? == "completed" then ["failure", "Codex has findings on this commit"]
+          reviewed=$(gh api --paginate "repos/$REPO/pulls/$PR/reviews" \
+            --jq ".[] | select(.user.login == \"chatgpt-codex-connector[bot]\" and .commit_id == \"$head\") | .id" | wc -l)
+          IFS=$'\t' read -r verdict description < <(jq -r --arg head "$head" --argjson reviewed "$reviewed" '
+            def own($login): .comments[] | select(.author.login == $login and (.editor == null or .editor.login == $login));
+            ([own("chatgpt-codex-connector") | {at: (.lastEditedAt // .createdAt),
+                state: (.body | capture("<!-- codex-review-state:v1 (?<j>\\{.*?\\}) -->")? | .j | (try fromjson catch null) | .code_review?)}
+              | select(.state.commit_sha? == $head)] | last) as $codex
+            | ([own("chatgpt-codex-connector") | {at: .createdAt, commit: (.body
+                | capture("^<!-- codex-review-receipt:v1 -->\n\nCodex Review: Didn.t find any major issues\\.[^\n]*\n\n\\*\\*Reviewed commit:\\*\\* `(?<c>[0-9a-f]{7,40})`")? | .c)}
+              | select(.commit as $c | $c != null and ($head | startswith($c))) | .at] | min) as $receipt
+            | ([own("biv-agent") | select(.body | contains("<!-- review-bot-request \($head) ")) | .createdAt] | max) as $asked
+            | ([own("biv-agent") | select(.body | contains("<!-- review-not-needed \($head) -->"))] | length > 0) as $cleared
+            | (if $codex.state.status? != "completed" then null
+               elif $codex.state.has_any_findings == false then $codex.at
+               elif $receipt != null and $reviewed == 0 then ([$codex.at, $receipt] | max)
+               else "findings" end) as $result
+            | if $result == "findings" then ["failure", "Codex has findings on this commit"]
+              elif $result != null and ($asked == null or $asked < $result) then ["success", "Codex found no issues in this commit"]
+              elif $result == null and $cleared and $asked == null then ["success", "The ship gate routed this commit: no review needed"]
               else ["pending", "Waiting for Codex to review this commit"] end | @tsv' <<<"$pr")
           gh api "repos/$REPO/statuses/$head" -f state="$verdict" -f context=review \
             -f description="$description" -f target_url="https://github.com/$REPO/pull/$PR" >/dev/null
