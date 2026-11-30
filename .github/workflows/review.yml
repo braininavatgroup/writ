@@ -1,0 +1,63 @@
+# The `review` commit status the ruleset requires (BIV-1739), following the
+# ship gate's route for the PR's current commit:
+# - Jev routed it safe: success, no review needed. The route is the
+#   `jev-route-record` comment review-bot.mjs posts as biv-agent for each head;
+#   the gate never routes a file on its protected lists safe.
+# - Otherwise Codex's review of that commit decides. Codex code review posts no
+#   check of its own (openai/codex#27691), only a summary comment it edits with
+#   `codex-review-state:v1`: success when clean, failure with findings, pending
+#   until it has reviewed that commit (`@codex review` after a push).
+#
+# issue_comment and pull_request_target run this file from the default branch
+# and check out no PR code, so a PR cannot change what is checked. A comment
+# counts only while its author is its last editor, because anyone with write
+# access can edit another's comment; deleting one re-runs the check.
+name: review
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize]
+  issue_comment:
+    types: [created, edited, deleted]
+
+permissions:
+  statuses: write
+  pull-requests: read
+
+jobs:
+  status:
+    if: github.event_name == 'pull_request_target' || (github.event.issue.pull_request && contains(fromJSON('["chatgpt-codex-connector[bot]","biv-agent[bot]"]'), github.event.comment.user.login))
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}-status
+      cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number || github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          pr=$(gh api graphql --paginate --slurp -F owner="${REPO%/*}" -F name="${REPO#*/}" -F number="$PR" -f query='
+            query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+              repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+                headRefOid
+                comments(first: 100, after: $endCursor) {
+                  pageInfo { hasNextPage endCursor }
+                  nodes { author { login } editor { login } body } } } } }' \
+            | jq '{headRefOid: .[0].data.repository.pullRequest.headRefOid,
+                   comments: {nodes: [.[].data.repository.pullRequest.comments.nodes[]]}}')
+          head=$(jq -r .headRefOid <<<"$pr")
+          read -r verdict description < <(jq -r --arg head "$head" '
+            def own($login): .comments.nodes[] | select(.author.login == $login and (.editor == null or .editor.login == $login));
+            def record($marker): .body | capture("<!-- \($marker) (?<j>\\{[^\\n]*\\}) -->")? | .j | (try fromjson catch null);
+            ([own("biv-agent") | record("jev-route-record") | select(.head? == $head)] | last) as $route
+            | ([own("chatgpt-codex-connector") | record("codex-review-state:v1") | .code_review? | select(.commit_sha? == $head)] | last) as $codex
+            | if $codex.status? == "completed" and $codex.has_any_findings == false then "success Codex found no issues in this commit"
+              elif $route.safe? == true then "success Jev routed this commit safe: no review needed"
+              elif $codex.status? == "completed" then "failure Codex has findings on this commit"
+              else "pending Waiting for Codex to review this commit" end' <<<"$pr")
+          gh api "repos/$REPO/statuses/$head" -f state="$verdict" -f context=review \
+            -f description="$description" -f target_url="https://github.com/$REPO/pull/$PR" >/dev/null
+          echo "$head $verdict"
