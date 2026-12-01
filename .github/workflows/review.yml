@@ -2,9 +2,9 @@
 # the ship gate's decision for the PR's current commit. The newest decision
 # on that commit wins:
 # - Codex reviewed it and found nothing (its summary, or the clean receipt it
-#   posts on a requested re-review), and nobody asked it to review that commit
-#   again since (review-bot asks again when main moves past the result):
-#   success.
+#   posts on a requested re-review; the latest of them counts), and nobody
+#   asked it to review that commit again since (review-bot asks again when
+#   main moves past the result): success.
 # - Codex has findings on it: failure.
 # - review-bot.mjs marked it `review-not-needed` (route safe or CI-only) and no
 #   review was ever requested for it (`--review` sticks): success.
@@ -68,11 +68,11 @@ jobs:
               | select(.state.commit_sha? == $head)] | last) as $codex
             | ([own("chatgpt-codex-connector") | {at: .createdAt, commit: (.body
                 | capture("^<!-- codex-review-receipt:v1 -->\n\nCodex Review: Didn.t find any major issues\\.[^\n]*\n\n\\*\\*Reviewed commit:\\*\\* `(?<c>[0-9a-f]{7,40})`")? | .c)}
-              | select(.commit as $c | $c != null and ($head | startswith($c))) | .at] | min) as $receipt
+              | select(.commit as $c | $c != null and ($head | startswith($c))) | .at] | max) as $receipt
             | ([own("biv-agent") | select(.body | contains("<!-- review-bot-request \($head) ")) | .createdAt] | max) as $asked
             | ([own("biv-agent") | select(.body | contains("<!-- review-not-needed \($head) -->"))] | length > 0) as $cleared
             | (if $codex.state.status? != "completed" then null
-               elif $codex.state.has_any_findings == false then $codex.at
+               elif $codex.state.has_any_findings == false then ([$codex.at, $receipt] | max)
                elif $receipt != null and $reviewed == 0 then ([$codex.at, $receipt] | max)
                else "findings" end) as $result
             | if $result == "findings" then ["failure", "Codex has findings on this commit"]
