@@ -41,6 +41,7 @@ class HostedMacos(unittest.TestCase):
         job = jobs("native.yml")["swift-test"]
         self.assertEqual(condition(job),
             "github.event_name == 'push' || github.event_name == 'workflow_dispatch' "
+            "|| github.event_name == 'merge_group' "
             "|| (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)")
         self.assertRegex(job, r"(?m)^    runs-on: macos-\d+$")
         self.assertNotIn("ref:", job)

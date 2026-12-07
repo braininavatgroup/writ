@@ -14,13 +14,16 @@ permissions:
 jobs:
   swift-test:
     # Unchanged by the move to hosted macOS: the lane runs on a main push, a
-    # dispatch, or a pull request whose head is in this repository. A fork's
-    # pull request still gets no native lane and the caller's aggregate fails
-    # closed on the skip; opening it to forks is a separate decision.
+    # dispatch, a merge-queue group (BIV-1962; GitHub builds the group's branch
+    # in this repository, so a fork cannot start one) or a pull request whose
+    # head is in this repository. A fork's pull request still gets no native
+    # lane and the caller's aggregate fails closed on the skip; opening it to
+    # forks is a separate decision.
     # tools/test_workflows.py pins this gate.
     if: >-
       github.event_name == 'push'
       || github.event_name == 'workflow_dispatch'
+      || github.event_name == 'merge_group'
       || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: macos-26
     timeout-minutes: 20
