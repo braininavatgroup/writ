@@ -202,8 +202,7 @@ enum Audio {
 
     private static func volume(_ id: AudioDeviceID, _ scope: AudioObjectPropertyScope,
                                element: AudioObjectPropertyElement) -> Float? {
-        var addr = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyVolumeScalar, mScope: scope, mElement: element)
+        var addr = volumeAddress(scope, element)
         guard AudioObjectHasProperty(id, &addr) else { return nil }
         var value: Float32 = 0
         var size = UInt32(MemoryLayout<Float32>.size)
@@ -213,8 +212,7 @@ enum Audio {
 
     private static func setVolume(_ value: Float, _ id: AudioDeviceID, _ scope: AudioObjectPropertyScope,
                                   element: AudioObjectPropertyElement) -> Bool {
-        var addr = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyVolumeScalar, mScope: scope, mElement: element)
+        var addr = volumeAddress(scope, element)
         guard AudioObjectHasProperty(id, &addr) else { return false }
         var settable: DarwinBoolean = false
         guard AudioObjectIsPropertySettable(id, &addr, &settable) == noErr, settable.boolValue else { return false }
@@ -222,12 +220,21 @@ enum Audio {
         return AudioObjectSetPropertyData(id, &addr, 0, nil, UInt32(MemoryLayout<Float32>.size), &v) == noErr
     }
 
+    private static func volumeAddress(_ scope: AudioObjectPropertyScope,
+                                      _ element: AudioObjectPropertyElement) -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyVolumeScalar, mScope: scope, mElement: element)
+    }
+
     // MARK: - Mute
 
-    static func isMuted(_ device: AudioDevice, _ direction: Direction) -> Bool? {
-        var addr = AudioObjectPropertyAddress(
+    private static func muteAddress(_ direction: Direction) -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyMute, mScope: direction.scope,
             mElement: kAudioObjectPropertyElementMain)
+    }
+
+    static func isMuted(_ device: AudioDevice, _ direction: Direction) -> Bool? {
+        var addr = muteAddress(direction)
         guard AudioObjectHasProperty(device.id, &addr) else { return nil }
         var value: UInt32 = 0
         var size = UInt32(MemoryLayout<UInt32>.size)
@@ -237,9 +244,7 @@ enum Audio {
 
     @discardableResult
     static func setMuted(_ muted: Bool, _ device: AudioDevice, _ direction: Direction) -> Bool {
-        var addr = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyMute, mScope: direction.scope,
-            mElement: kAudioObjectPropertyElementMain)
+        var addr = muteAddress(direction)
         guard AudioObjectHasProperty(device.id, &addr) else { return false }
         var value: UInt32 = muted ? 1 : 0
         return AudioObjectSetPropertyData(device.id, &addr, 0, nil,
@@ -247,6 +252,72 @@ enum Audio {
     }
 
     // MARK: - Change notification
+
+    final class DeviceControlObservation {
+        // The C callback can run off-main. The context is an opaque key, not
+        // an object pointer, so an in-flight callback after removal is safe.
+        @MainActor private static var nextToken = 0
+        @MainActor private static var callbacks: [Int: @Sendable @MainActor () -> Void] = [:]
+        private static let listener: AudioObjectPropertyListenerProc = { _, _, _, context in
+            let token = Int(bitPattern: context)
+            DispatchQueue.main.async { callbacks[token]?() }
+            return noErr
+        }
+
+        private struct Registration {
+            let token: Int
+            let deviceID: AudioDeviceID
+            let addresses: [AudioObjectPropertyAddress]
+
+            @MainActor
+            func stop() {
+                callbacks.removeValue(forKey: token)
+                let context = UnsafeMutableRawPointer(bitPattern: token)
+                for var addr in addresses {
+                    AudioObjectRemovePropertyListener(deviceID, &addr, listener, context)
+                }
+            }
+        }
+
+        private let direction: Direction
+        private let onChange: @Sendable @MainActor () -> Void
+        private var registration: Registration?
+
+        init(_ direction: Direction, onChange: @escaping @Sendable @MainActor () -> Void) {
+            self.direction = direction
+            self.onChange = onChange
+        }
+
+        @MainActor
+        func follow(_ device: AudioDevice?) {
+            guard device?.id != registration?.deviceID else { return }
+            registration?.stop()
+            registration = nil
+            guard let id = device?.id else { return }
+
+            Self.nextToken += 1
+            let token = Self.nextToken
+            let context = UnsafeMutableRawPointer(bitPattern: token)
+            // Observe the master element and the two per-channel elements
+            // volume() falls back to on devices without a master control.
+            let elements: [AudioObjectPropertyElement] = [kAudioObjectPropertyElementMain, 1, 2]
+            let addresses = [Audio.muteAddress(direction)] + elements.map { Audio.volumeAddress(direction.scope, $0) }
+            var registered: [AudioObjectPropertyAddress] = []
+            for var addr in addresses {
+                guard AudioObjectHasProperty(id, &addr),
+                      AudioObjectAddPropertyListener(id, &addr, Self.listener, context) == noErr else { continue }
+                registered.append(addr)
+            }
+            guard !registered.isEmpty else { return }
+            Self.callbacks[token] = onChange
+            registration = Registration(token: token, deviceID: id, addresses: registered)
+        }
+
+        deinit {
+            guard let registration else { return }
+            DispatchQueue.main.async { registration.stop() }
+        }
+    }
 
     static func addChangeListener(_ handler: @escaping () -> Void) {
         for selector in [kAudioHardwarePropertyDevices,
