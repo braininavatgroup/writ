@@ -254,22 +254,50 @@ enum Audio {
     // MARK: - Change notification
 
     final class DeviceControlObservation {
+        // The C callback can run off-main. The context is an opaque key, not
+        // an object pointer, so an in-flight callback after removal is safe.
+        @MainActor private static var nextToken = 0
+        @MainActor private static var callbacks: [Int: @Sendable @MainActor () -> Void] = [:]
+        private static let listener: AudioObjectPropertyListenerProc = { _, _, _, context in
+            let token = Int(bitPattern: context)
+            DispatchQueue.main.async { callbacks[token]?() }
+            return noErr
+        }
+
+        private struct Registration {
+            let token: Int
+            let deviceID: AudioDeviceID
+            let addresses: [AudioObjectPropertyAddress]
+
+            @MainActor
+            func stop() {
+                callbacks.removeValue(forKey: token)
+                let context = UnsafeMutableRawPointer(bitPattern: token)
+                for var addr in addresses {
+                    AudioObjectRemovePropertyListener(deviceID, &addr, listener, context)
+                }
+            }
+        }
+
         private let direction: Direction
-        private var registration: (deviceID: AudioDeviceID, addresses: [AudioObjectPropertyAddress])?
-        private let listener: AudioObjectPropertyListenerBlock
+        private let onChange: @Sendable @MainActor () -> Void
+        private var registration: Registration?
 
         init(_ direction: Direction, onChange: @escaping @Sendable @MainActor () -> Void) {
             self.direction = direction
-            listener = { _, _ in MainActor.assumeIsolated { onChange() } }
+            self.onChange = onChange
         }
 
         @MainActor
         func follow(_ device: AudioDevice?) {
             guard device?.id != registration?.deviceID else { return }
-            removeListeners()
+            registration?.stop()
             registration = nil
             guard let id = device?.id else { return }
 
+            Self.nextToken += 1
+            let token = Self.nextToken
+            let context = UnsafeMutableRawPointer(bitPattern: token)
             // Observe the master element and the two per-channel elements
             // volume() falls back to on devices without a master control.
             let elements: [AudioObjectPropertyElement] = [kAudioObjectPropertyElementMain, 1, 2]
@@ -277,20 +305,18 @@ enum Audio {
             var registered: [AudioObjectPropertyAddress] = []
             for var addr in addresses {
                 guard AudioObjectHasProperty(id, &addr),
-                      AudioObjectAddPropertyListenerBlock(id, &addr, .main, listener) == noErr else { continue }
+                      AudioObjectAddPropertyListener(id, &addr, Self.listener, context) == noErr else { continue }
                 registered.append(addr)
             }
-            if !registered.isEmpty { registration = (id, registered) }
+            guard !registered.isEmpty else { return }
+            Self.callbacks[token] = onChange
+            registration = Registration(token: token, deviceID: id, addresses: registered)
         }
 
-        private func removeListeners() {
+        deinit {
             guard let registration else { return }
-            for var addr in registration.addresses {
-                AudioObjectRemovePropertyListenerBlock(registration.deviceID, &addr, .main, listener)
-            }
+            DispatchQueue.main.async { registration.stop() }
         }
-
-        deinit { removeListeners() }
     }
 
     static func addChangeListener(_ handler: @escaping () -> Void) {
