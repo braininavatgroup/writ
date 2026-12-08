@@ -76,21 +76,19 @@ final class PriorityModel: ObservableObject {
 
     private let entriesKey = "priorityEntries"     // + "." + direction
     private let enforcingKey = "enforcing"
-    private var lidTimer: Timer?
+    private var lidObservation: LidState.Observation?
 
     init() {
         load()
-        refreshDevices()
-
         Audio.addChangeListener { [weak self] in
             Task { @MainActor in self?.somethingChanged() }
         }
-
-        // WRT-6: replace this poll with an IOPMrootDomain clamshell notification.
-        lidTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.somethingChanged() }
+        lidObservation = LidState.Observation { [weak self] in
+            self?.somethingChanged()
         }
-
+        // Register before taking the snapshot so a lid change at launch
+        // cannot fall between the initial read and notification registration.
+        refreshDevices()
         enforceAll(reason: "launch")
     }
 
@@ -170,13 +168,12 @@ final class PriorityModel: ObservableObject {
     // MARK: - Device tracking
 
     func refreshDevices() {
-        // Assigning an unchanged @Published value still fires objectWillChange,
-        // which redrew the whole panel every two seconds off the lid poll.
+        // Assigning an unchanged @Published value still redraws the panel.
         let closed = LidState.isClosed
         if closed != lidClosed { lidClosed = closed }
 
-        // This runs on every lid poll and device event, so save only when
-        // something actually changed.
+        // Lid and device events can arrive together. Save only if the
+        // remembered device order actually changed.
         var entriesChanged = false
 
         for d in Direction.allCases {
@@ -228,7 +225,10 @@ final class PriorityModel: ObservableObject {
     private func somethingChanged() {
         // A drag is mid-flight and holds indices into `entries`. Reordering or
         // purging underneath it invalidates those indices.
-        guard dragUID == nil else { return }
+        guard dragUID == nil else {
+            changeDeferredByDrag = true
+            return
+        }
         refreshDevices()
         sweepDisposables()
         for d in Direction.allCases {
@@ -327,6 +327,7 @@ final class PriorityModel: ObservableObject {
 
     private var dragUID: String?
     private var dragOriginIndex: Int?
+    private var changeDeferredByDrag = false
 
     func beginDrag(_ entry: PriorityEntry, _ d: Direction) {
         dragUID = entry.uid
@@ -357,6 +358,10 @@ final class PriorityModel: ObservableObject {
         dragUID = nil
         dragOriginIndex = nil
         saveEntries()
+        if changeDeferredByDrag {
+            changeDeferredByDrag = false
+            somethingChanged()
+        }
         enforce(d, reason: "reordered")
     }
 
