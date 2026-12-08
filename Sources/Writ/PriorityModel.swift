@@ -77,7 +77,7 @@ final class PriorityModel: ObservableObject {
     private let entriesKey = "priorityEntries"     // + "." + direction
     private let enforcingKey = "enforcing"
     private var lidObservation: LidState.Observation?
-    private var inputMuteObservation: Audio.InputMuteObservation?
+    private var controlObservations: [Direction: Audio.DeviceControlObservation] = [:]
 
     init() {
         load()
@@ -87,8 +87,10 @@ final class PriorityModel: ObservableObject {
         lidObservation = LidState.Observation { [weak self] in
             self?.somethingChanged()
         }
-        inputMuteObservation = Audio.InputMuteObservation { [weak self] in
-            self?.refreshMuteState()
+        for direction in Direction.allCases {
+            controlObservations[direction] = Audio.DeviceControlObservation(direction) { [weak self] in
+                self?.audioControlsChanged(direction)
+            }
         }
         // Register before taking the snapshot so a lid change at launch
         // cannot fall between the initial read and notification registration.
@@ -219,6 +221,7 @@ final class PriorityModel: ObservableObject {
                 entriesChanged = true
             }
             state[d] = s
+            controlObservations[d]?.follow(currentDevice(d))
         }
         if entriesChanged { saveEntries() }
         refreshMuteState()
@@ -447,25 +450,29 @@ final class PriorityModel: ObservableObject {
         }
     }
 
-    // MARK: - Volume
+    // MARK: - Audio controls
 
-    func volume(_ d: Direction) -> Float? {
-        guard let s = state[d],
-              let device = s.connected.first(where: { $0.uid == s.currentUID }) else { return nil }
-        return Audio.volume(device, d)
-    }
-
-    private func muteDevice(_ d: Direction) -> AudioDevice? {
+    private func currentDevice(_ d: Direction) -> AudioDevice? {
         guard let s = state[d] else { return nil }
         return s.connected.first { $0.uid == s.currentUID }
     }
 
+    func volume(_ d: Direction) -> Float? {
+        currentDevice(d).flatMap { Audio.volume($0, d) }
+    }
+
+    func setVolume(_ value: Float, _ d: Direction) {
+        guard let device = currentDevice(d) else { return }
+        Audio.setVolume(value, device, d)
+        objectWillChange.send()
+    }
+
     func canMute(_ d: Direction) -> Bool {
-        muteDevice(d).flatMap { Audio.isMuted($0, d) } != nil
+        currentDevice(d).flatMap { Audio.isMuted($0, d) } != nil
     }
 
     func isMuted(_ d: Direction) -> Bool {
-        muteDevice(d).flatMap { Audio.isMuted($0, d) } ?? false
+        currentDevice(d).flatMap { Audio.isMuted($0, d) } ?? false
     }
 
     func toggleMute(_ d: Direction) {
@@ -473,7 +480,7 @@ final class PriorityModel: ObservableObject {
     }
 
     func setMuted(_ muted: Bool, _ d: Direction) {
-        guard let device = muteDevice(d) else { return }
+        guard let device = currentDevice(d) else { return }
         Audio.setMuted(muted, device, d)
         refreshMuteState()
         objectWillChange.send()
@@ -481,18 +488,17 @@ final class PriorityModel: ObservableObject {
 
     /// Not every device supports muting — a device with no mute control reports
     /// unmuted, which is the truth: nothing is muting you.
-    private func refreshMuteState() {
-        let input = muteDevice(.input)
-        inputMuteObservation?.follow(input)
-        let muted = input.flatMap { Audio.isMuted($0, .input) } ?? false
-        if muted != inputMuted { inputMuted = muted }
+    @discardableResult
+    private func refreshMuteState() -> Bool {
+        let muted = isMuted(.input)
+        guard muted != inputMuted else { return false }
+        inputMuted = muted
+        return true
     }
 
-    func setVolume(_ value: Float, _ d: Direction) {
-        guard let s = state[d],
-              let device = s.connected.first(where: { $0.uid == s.currentUID }) else { return }
-        Audio.setVolume(value, device, d)
-        objectWillChange.send()
+    private func audioControlsChanged(_ d: Direction) {
+        if d == .input, refreshMuteState() { return }
+        if showing == d { objectWillChange.send() }
     }
 
     func moveToTop(_ entry: PriorityEntry, _ d: Direction) {
