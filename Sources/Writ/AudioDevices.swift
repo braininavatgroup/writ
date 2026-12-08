@@ -224,10 +224,14 @@ enum Audio {
 
     // MARK: - Mute
 
-    static func isMuted(_ device: AudioDevice, _ direction: Direction) -> Bool? {
-        var addr = AudioObjectPropertyAddress(
+    private static func muteAddress(_ direction: Direction) -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyMute, mScope: direction.scope,
             mElement: kAudioObjectPropertyElementMain)
+    }
+
+    static func isMuted(_ device: AudioDevice, _ direction: Direction) -> Bool? {
+        var addr = muteAddress(direction)
         guard AudioObjectHasProperty(device.id, &addr) else { return nil }
         var value: UInt32 = 0
         var size = UInt32(MemoryLayout<UInt32>.size)
@@ -237,9 +241,7 @@ enum Audio {
 
     @discardableResult
     static func setMuted(_ muted: Bool, _ device: AudioDevice, _ direction: Direction) -> Bool {
-        var addr = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyMute, mScope: direction.scope,
-            mElement: kAudioObjectPropertyElementMain)
+        var addr = muteAddress(direction)
         guard AudioObjectHasProperty(device.id, &addr) else { return false }
         var value: UInt32 = muted ? 1 : 0
         return AudioObjectSetPropertyData(device.id, &addr, 0, nil,
@@ -247,6 +249,35 @@ enum Audio {
     }
 
     // MARK: - Change notification
+
+    final class InputMuteObservation {
+        private var deviceID: AudioDeviceID?
+        private let listener: AudioObjectPropertyListenerBlock
+
+        init(_ onChange: @escaping @Sendable @MainActor () -> Void) {
+            listener = { _, _ in MainActor.assumeIsolated { onChange() } }
+        }
+
+        @MainActor
+        func follow(_ input: AudioDevice?) {
+            guard input?.id != deviceID else { return }
+            removeListener()
+            deviceID = nil
+            guard let input else { return }
+            var addr = Audio.muteAddress(.input)
+            guard AudioObjectHasProperty(input.id, &addr),
+                  AudioObjectAddPropertyListenerBlock(input.id, &addr, .main, listener) == noErr else { return }
+            deviceID = input.id
+        }
+
+        private func removeListener() {
+            guard let deviceID else { return }
+            var addr = Audio.muteAddress(.input)
+            AudioObjectRemovePropertyListenerBlock(deviceID, &addr, .main, listener)
+        }
+
+        deinit { removeListener() }
+    }
 
     static func addChangeListener(_ handler: @escaping () -> Void) {
         for selector in [kAudioHardwarePropertyDevices,

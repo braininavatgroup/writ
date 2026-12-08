@@ -77,6 +77,7 @@ final class PriorityModel: ObservableObject {
     private let entriesKey = "priorityEntries"     // + "." + direction
     private let enforcingKey = "enforcing"
     private var lidObservation: LidState.Observation?
+    private var inputMuteObservation: Audio.InputMuteObservation?
 
     init() {
         load()
@@ -85,6 +86,9 @@ final class PriorityModel: ObservableObject {
         }
         lidObservation = LidState.Observation { [weak self] in
             self?.somethingChanged()
+        }
+        inputMuteObservation = Audio.InputMuteObservation { [weak self] in
+            self?.refreshMuteState()
         }
         // Register before taking the snapshot so a lid change at launch
         // cannot fall between the initial read and notification registration.
@@ -451,16 +455,17 @@ final class PriorityModel: ObservableObject {
         return Audio.volume(device, d)
     }
 
+    private func muteDevice(_ d: Direction) -> AudioDevice? {
+        guard let s = state[d] else { return nil }
+        return s.connected.first { $0.uid == s.currentUID }
+    }
+
     func canMute(_ d: Direction) -> Bool {
-        guard let s = state[d],
-              let device = s.connected.first(where: { $0.uid == s.currentUID }) else { return false }
-        return Audio.isMuted(device, d) != nil
+        muteDevice(d).flatMap { Audio.isMuted($0, d) } != nil
     }
 
     func isMuted(_ d: Direction) -> Bool {
-        guard let s = state[d],
-              let device = s.connected.first(where: { $0.uid == s.currentUID }) else { return false }
-        return Audio.isMuted(device, d) ?? false
+        muteDevice(d).flatMap { Audio.isMuted($0, d) } ?? false
     }
 
     func toggleMute(_ d: Direction) {
@@ -468,8 +473,7 @@ final class PriorityModel: ObservableObject {
     }
 
     func setMuted(_ muted: Bool, _ d: Direction) {
-        guard let s = state[d],
-              let device = s.connected.first(where: { $0.uid == s.currentUID }) else { return }
+        guard let device = muteDevice(d) else { return }
         Audio.setMuted(muted, device, d)
         refreshMuteState()
         objectWillChange.send()
@@ -478,7 +482,10 @@ final class PriorityModel: ObservableObject {
     /// Not every device supports muting — a device with no mute control reports
     /// unmuted, which is the truth: nothing is muting you.
     private func refreshMuteState() {
-        inputMuted = isMuted(.input)
+        let input = muteDevice(.input)
+        inputMuteObservation?.follow(input)
+        let muted = input.flatMap { Audio.isMuted($0, .input) } ?? false
+        if muted != inputMuted { inputMuted = muted }
     }
 
     func setVolume(_ value: Float, _ d: Direction) {
