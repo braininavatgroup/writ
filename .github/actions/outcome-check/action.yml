@@ -1,0 +1,15 @@
+# Copy of braininavatgroup/skills .github/actions/outcome-check at
+# 50cf354fcf1c0038cdf1728e49c491d3890579b5. This public repository cannot
+# call that private action, so CI runs this copy. The skills package is the
+# source of truth for the notice/fault convention.
+name: Outcome check
+description: >-
+  On lines a pull request adds, flag a catch, except, or error handler in a
+  job, script, or webhook entry point that exits 0 or only logs.
+
+runs:
+  using: composite
+  steps:
+    - name: Flag unclassified entry-point failures
+      shell: bash
+      run: node "$GITHUB_ACTION_PATH/check.mjs" --changed
