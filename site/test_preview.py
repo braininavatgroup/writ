@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """The Conductor Preview button runs `python3 site/preview.py PORT`; this fails the Check when it stops serving the real page."""
+from __future__ import annotations
+
 from pathlib import Path
 import contextlib
 import os

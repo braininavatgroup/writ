@@ -37,7 +37,7 @@ WRIT_UPDATE_FEED= WRIT_SUPPORT_EMAIL= WRIT_ERROR_REPORT_URL= ./build.sh --fast &
 Available in: local. Icon: `globe`.
 
 ```sh
-python3 -m http.server "${CONDUCTOR_PORT:?Conductor did not allocate a local port}" --bind 127.0.0.1 --directory site/public
+python3 site/preview.py "${CONDUCTOR_PORT:?Conductor did not allocate a local port}"
 ```
 
 ### site-cloud-preview
@@ -45,7 +45,7 @@ python3 -m http.server "${CONDUCTOR_PORT:?Conductor did not allocate a local por
 Available in: cloud. Icon: `cloud`.
 
 ```sh
-conductor preview set --port 8000 && python3 -m http.server 8000 --bind 127.0.0.1 --directory site/public
+conductor preview set --port 8000 && python3 site/preview.py 8000
 ```
 
 ### site-phone-preview

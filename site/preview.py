@@ -7,6 +7,8 @@ Binds 127.0.0.1 only, reads only the checked-in page, needs no credentials and
 accepts any Host header, so a Tailscale serve host (*.ts.net) can front it.
 Runs until stopped. site/test_preview.py starts it in the Check.
 """
+from __future__ import annotations
+
 import functools
 import http.server
 import os
