@@ -53,7 +53,7 @@ conductor preview set --port 8000 && python3 -m http.server 8000 --bind 127.0.0.
 Available in: local. Icon: `smartphone`.
 
 ```sh
-~/.agents/skills/preview/preview.sh run "${CONDUCTOR_PORT:?Conductor did not allocate a local port}" -- python3 -m http.server "${CONDUCTOR_PORT:?Conductor did not allocate a local port}" --bind 127.0.0.1 --directory site/public
+~/.agents/skills/preview/preview.sh run "${CONDUCTOR_PORT:?Conductor did not allocate a local port}" -- python3 site/preview.py "${CONDUCTOR_PORT:?Conductor did not allocate a local port}"
 ```
 
 ### unit-tests (default)
@@ -61,7 +61,7 @@ Available in: local. Icon: `smartphone`.
 Available in: local. Icon: `test-tube`.
 
 ```sh
-python3 site/test_site_copy.py && python3 site/test_feature_map.py && python3 tools/test_verify_signing.py && python3 tools/test_workflows.py && swift test --scratch-path .build-test
+python3 site/test_site_copy.py && python3 site/test_feature_map.py && python3 site/test_preview.py && python3 tools/test_verify_signing.py && python3 tools/test_workflows.py && swift test --scratch-path .build-test
 ```
 
 The layout action explicitly opens the app preview when selected. It is not

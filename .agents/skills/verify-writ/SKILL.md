@@ -11,6 +11,7 @@ default verification on Bradley's active Mac:
 ```bash
 python3 site/test_site_copy.py
 python3 site/test_feature_map.py
+python3 site/test_preview.py
 swift test
 tools/live site
 ```
