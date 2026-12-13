@@ -12,6 +12,8 @@ The checked-in artifact for the public `biv-writ` Cloudflare Pages project:
 **Public, with no access control.** An update feed the app must authenticate to
 is not an update feed, and a download page nobody can reach sells nothing.
 
+Preview: `python3 site/preview.py PORT` (PORT is the last argument, or `$PORT`) serves `site/public` on 127.0.0.1 for the Conductor Preview button; `site/test_preview.py` runs it in the Check.
+
 ## Releasing
 
 `./release.sh` builds the signed app, DMG, ZIP, and `dist/appcast.json`. Push
