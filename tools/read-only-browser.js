@@ -8,7 +8,7 @@ function installReadOnlyBrowser(options = {}) {
   const telemetry = options.telemetry || [];
   const target = value => {
     try { return new URL(typeof value === 'string' || value instanceof URL ? String(value) : value?.url, browser.location.href); }
-    catch { return null; }
+    catch { return null; } // allow-default: an unparseable URL has no target to guard, not a failed read
   };
   const isTelemetry = value => {
     const url = target(value);
