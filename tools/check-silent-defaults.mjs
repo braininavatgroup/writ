@@ -1,8 +1,13 @@
 #!/usr/bin/env node
 // Flags a failed or missing read that silently becomes empty, zero or done
 // (BIV-1722): a missing field read as zero use, a missing hasNextPage read as
-// the last page, a read error returned as "found nothing". A hit stays only
-// with an `allow-default: <reason>` comment on its line or the line above.
+// the last page, a read error returned as "found nothing". Fix the read. A
+// hit that has to stay needs an `allow-default: <reason>` comment on its line
+// or the line above that names its proof (BIV-2273): `(test: <path>)`, a test
+// that makes the read fail, or `(decided: <issue>)`, where the owner decided
+// the behavior. A comment that names neither passes only while it is in
+// tools/check-silent-defaults.unproven.txt, the suppressions a repository
+// had when it took this rule; lines leave that file and none are added.
 // This is a source-pattern lint, not proof that every read fails loudly.
 //
 // braininavatgroup/repo-template owns this file. Another repository runs a
@@ -17,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 
 export const LINT = 'tools/check-silent-defaults.mjs';
 export const MANIFEST = 'tools/check-silent-defaults.source.json';
+export const LIST = 'tools/check-silent-defaults.unproven.txt';
 const SELF = new Set([LINT, 'tools/check-silent-defaults.test.mjs']);
 const SCRIPT = /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/;
 const SHELL = /\.(?:sh|bash)$/;
@@ -27,6 +33,16 @@ const SHEBANG = /^#!.*\b(?:ba|da|k|z)?sh\b/;
 // the repository cannot annotate without editing someone else's file.
 const TEST = /(?:^|\/)(?:test|tests|__tests__|fixtures|node_modules|vendor)\/|[._-](?:test|spec)\.[^/]+$/;
 const ALLOW = /allow-default:\s*\S/;
+// The proof a suppression names, after its reason on the same comment line.
+const PROOF = /\((?:test:\s*(\S+)|decided:\s*([A-Z][A-Z0-9]*-\d+))\)/;
+// What `(test: <path>)` may name: a file a test runner would pick up, not a
+// fixture or the source file itself.
+const TEST_FILE = /(?:^|\/)(?:[Tt]ests?|__tests__)\/[^/]|[._-](?:test|spec)\.[^/]+$|(?:^|\/)test[_-][^/]+$|\.bats$/;
+
+export const ADVICE = [
+  'Fix the read instead of marking it: let the failure throw with its cause, catch only the one error you expect and rethrow the rest, or return an explicit unknown that the caller must handle. A read that decides money, a message or a deletion refuses when it fails.',
+  'A default that has to stay needs proof in its comment: `allow-default: <reason> (test: <path of a test that makes the read fail>)` or `allow-default: <reason> (decided: <issue where the owner decided it>)`. A comment that names no proof does not pass.',
+].join('\n');
 
 export const MESSAGES = {
   'catch-default': 'a catch returns an empty, zero, null or false value, so a failed read looks like "nothing found"',
@@ -340,9 +356,14 @@ export function kind(name, text = '') {
   return null;
 }
 
-// Each hit is { line, rule }. Lines carrying, or directly under, an
-// `allow-default: <reason>` comment are dropped.
-export function findings(name, text) {
+// Every hit as { line, rule, allow }. `allow` is null without an
+// `allow-default: <reason>` comment on the hit's line or the line above
+// (a comment line, or the first line of an expression the hit continues).
+// Otherwise it holds the proof that comment names, if any (`test`, a path, or
+// `decided`, an issue), `at`, the comment's line, and `entry`, the text that
+// identifies the suppression in the list of unproven ones: the comment line,
+// then the hit's own line when the comment sits above it.
+export function scan(name, text) {
   const type = kind(name, text);
   if (!type) return [];
   const raw = [];
@@ -366,37 +387,156 @@ export function findings(name, text) {
     for (const index of amountHits(code, bare)) raw.push({ line: lineAt(text, index), rule: 'amount-zero' });
   }
   const lines = notes.split('\n');
-  const allowed = n => ALLOW.test(lines[n - 1] ?? '') || ALLOW.test(lines[n - 2] ?? '');
+  const source = text.split('\n');
+  const squash = n => (source[n - 1] ?? '').trim().replace(/\s+/g, ' ');
+  // A comment trailing a line that has a hit of its own belongs to that hit,
+  // so the line below does not pass on its proof.
+  const hitLines = new Set(raw.map(hit => hit.line));
+  const allowAt = n => {
+    const at = [n, n - 1].find(k => ALLOW.test(lines[k - 1] ?? '') && (k === n || !hitLines.has(k)));
+    if (at === undefined) return null;
+    const note = lines[at - 1].slice(lines[at - 1].search(ALLOW) + 'allow-default:'.length);
+    const proof = PROOF.exec(note);
+    // The proof does not stand in for the reason.
+    if (!/\w/.test(proof ? note.slice(0, proof.index) : note)) return null;
+    return { test: proof?.[1] ?? null, decided: proof?.[2] ?? null, at, entry: at === n ? squash(n) : `${squash(at)} | ${squash(n)}` };
+  };
   const seen = new Set();
   return raw
-    .filter(hit => !allowed(hit.line))
     .filter(hit => !seen.has(`${hit.line}:${hit.rule}`) && seen.add(`${hit.line}:${hit.rule}`))
-    .sort((a, b) => a.line - b.line || a.rule.localeCompare(b.rule));
+    .sort((a, b) => a.line - b.line || a.rule.localeCompare(b.rule))
+    .map(hit => ({ ...hit, allow: allowAt(hit.line) }));
 }
 
-// Every file git would check in under `root`. A file git lists but the work
-// tree no longer has is not part of the tree being checked; any other read
-// failure stops the lint rather than counting as clean.
-export function inventory(root) {
+// Which of one file's hits fail, as { failed, used, stale }. `listed` holds
+// this file's lines in the list of unproven suppressions and `isTest(path)`
+// says whether the checkout has that test file. One listed line admits one
+// suppression, so the same comment on the same code twice needs two lines:
+// `used` are the lines that admitted one and `stale` those that matched none.
+function judge(hits, listed, isTest) {
+  const left = new Map();
+  for (const entry of listed) left.set(entry, (left.get(entry) ?? 0) + 1);
+  const used = [];
+  const verdicts = new Map();
+  const failed = [];
+  for (const hit of hits) {
+    let why = null;
+    if (!hit.allow) why = 'bare';
+    else if (hit.allow.test) why = TEST_FILE.test(hit.allow.test) && isTest(hit.allow.test) ? null : 'no-test';
+    else if (!hit.allow.decided) {
+      // Two rules hitting one line under one comment are one suppression.
+      const unit = `${hit.allow.at}:${hit.line}`;
+      if (!verdicts.has(unit)) {
+        const count = left.get(hit.allow.entry) ?? 0;
+        if (count) { left.set(hit.allow.entry, count - 1); used.push(hit.allow.entry); }
+        verdicts.set(unit, count ? null : 'unproven');
+      }
+      why = verdicts.get(unit);
+    }
+    if (why) failed.push({ ...hit, problem: why });
+  }
+  return { failed, used, stale: [...left].flatMap(([entry, count]) => Array(count).fill(entry)) };
+}
+
+const explain = hit => ({
+  bare: MESSAGES[hit.rule],
+  unproven: 'its `allow-default` comment names no proof, so nothing shows what a failed read does here',
+  'no-test': `its \`allow-default\` comment names ${hit.allow?.test} as proof, which is not a test file in this checkout`,
+}[hit.problem]);
+
+// The hits that fail, each { line, rule, problem }. With no context, a
+// suppression passes on the form of its proof alone; inventory() also checks
+// that a named test file exists and admits the listed unproven ones.
+export function findings(name, text, { listed = [], isTest = () => true } = {}) {
+  return judge(scan(name, text), listed, isTest).failed.map(({ line, rule, problem }) => ({ line, rule, problem }));
+}
+
+// The list of unproven suppressions: one `<file><tab><entry>` per line, where
+// the entry is the comment and the line it covers as scan() writes them.
+const LIST_HEADER = `# Suppressions of the silent-default lint that name no proof (BIV-2273).
+# Each line is a file, a tab, then its allow-default comment and the line it covers.
+# These were here when the repository took the rule. Lines only leave this file:
+# fix the read, or add (test: <path>) or (decided: <issue>) to the comment, then
+# run \`node tools/check-silent-defaults.mjs --prune\`. Adding a line loosens the
+# check and needs the reviewer's sign-off.
+`;
+
+export function parseList(text) {
+  const entries = [];
+  for (const [index, line] of text.split('\n').entries()) {
+    if (!line.trim() || line.startsWith('#')) continue;
+    const tab = line.indexOf('\t');
+    if (tab < 1 || tab === line.length - 1) throw new Error(`${LIST} line ${index + 1} is not a file, a tab and a suppression`);
+    entries.push([line.slice(0, tab), line.slice(tab + 1)]);
+  }
+  return entries;
+}
+
+export function formatList(entries) {
+  return LIST_HEADER + entries.map(([file, entry]) => `${file}\t${entry}\n`).sort().join('');
+}
+
+
+// Every file git would check in under `root`, as { file, hits } with scan()'s
+// hits. A file git lists but the work tree no longer has is not part of the
+// tree being checked; any other read failure stops the lint rather than
+// counting as clean.
+function tree(root) {
   const listed = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: root })
     .toString().split('\0').filter(Boolean);
-  const found = [];
+  const files = [];
   for (const name of [...new Set(listed)].sort()) {
     if (SELF.has(name) || TEST.test(name)) continue;
     let stat;
     try {
       stat = fs.lstatSync(path.join(root, name));
     } catch (error) {
+      // outcome: notice. git still lists a file deleted from the working tree;
+      // there is nothing to lint. Any other error is the run's and is rethrown.
       if (error.code === 'ENOENT') continue;
       throw error;
     }
     if (!stat.isFile()) continue;
     const extensionless = !path.posix.basename(name).includes('.');
     if (!SCRIPT.test(name) && !SHELL.test(name) && !WORKFLOW.test(name) && !extensionless) continue;
-    const text = fs.readFileSync(path.join(root, name), 'utf8');
-    for (const hit of findings(name, text)) found.push({ file: name, ...hit });
+    files.push({ file: name, hits: scan(name, fs.readFileSync(path.join(root, name), 'utf8')) });
   }
-  return found;
+  return files;
+}
+
+// Every suppression in the tree that names no proof, as [file, entry] pairs:
+// what a repository's list holds on the day it takes the rule.
+export function unproven(root) {
+  return tree(root).flatMap(({ file, hits }) => {
+    const units = new Map();
+    for (const hit of hits) if (hit.allow && !hit.allow.test && !hit.allow.decided) units.set(`${hit.allow.at}:${hit.line}`, hit.allow.entry);
+    return [...units.values()].map(entry => [file, entry]);
+  });
+}
+
+// The checkout's result: `found`, the hits that fail; `stale`, list lines
+// that admit no unproven suppression any more; `kept`, the lines that do.
+// No list file is an empty list.
+export function inventory(root) {
+  const listFile = path.join(root, LIST);
+  const entries = fs.statSync(listFile, { throwIfNoEntry: false }) ? parseList(fs.readFileSync(listFile, 'utf8')) : [];
+  const byFile = new Map();
+  for (const [file, entry] of entries) byFile.set(file, [...(byFile.get(file) ?? []), entry]);
+  const isTest = name => !path.isAbsolute(name) && !name.split('/').includes('..')
+    && Boolean(fs.statSync(path.join(root, name), { throwIfNoEntry: false })?.isFile());
+  const found = [];
+  const kept = [];
+  const stale = [];
+  for (const { file, hits } of tree(root)) {
+    const result = judge(hits, byFile.get(file) ?? [], isTest);
+    byFile.delete(file);
+    for (const hit of result.failed) found.push({ file, ...hit });
+    for (const entry of result.used) kept.push([file, entry]);
+    for (const entry of result.stale) stale.push([file, entry]);
+  }
+  // Lines for a file the tree no longer has, or the lint no longer reads.
+  for (const [file, listed] of byFile) for (const entry of listed) stale.push([file, entry]);
+  return { found, stale, kept };
 }
 
 // Why the copy at `file` must not run, or null. A generated copy sits beside
@@ -424,7 +564,9 @@ if (isMain(import.meta.url)) {
   try {
     defect = copyDefect(fileURLToPath(import.meta.url));
   } catch (error) {
-    defect = `could not read ${MANIFEST}: ${error.message}`;
+    // outcome: fault. A copy whose record cannot be read must not lint anything.
+    console.error(`silent defaults: could not read ${MANIFEST}: ${error.message}`);
+    process.exit(2);
   }
   if (defect) {
     console.error(`silent defaults: ${defect}`);
@@ -432,24 +574,35 @@ if (isMain(import.meta.url)) {
   }
   const args = process.argv.slice(2);
   const report = args.includes('--report');
+  const prune = args.includes('--prune');
   const rootFlag = args.indexOf('--root');
   const root = rootFlag === -1 ? path.dirname(path.dirname(fileURLToPath(import.meta.url))) : path.resolve(args[rootFlag + 1] ?? '');
   if (rootFlag !== -1 && !args[rootFlag + 1]) {
-    console.error('usage: check-silent-defaults.mjs [--report] [--root <git checkout>]');
+    console.error('usage: check-silent-defaults.mjs [--report] [--prune] [--root <git checkout>]');
     process.exit(2);
   }
-  let found;
+  let result;
   try {
-    found = inventory(root);
+    result = inventory(root);
+    if (prune && result.stale.length) {
+      fs.writeFileSync(path.join(root, LIST), formatList(result.kept));
+      console.log(`silent defaults: removed ${result.stale.length} line${result.stale.length === 1 ? '' : 's'} from ${LIST} that no unproven suppression matches any more`);
+      result.stale = [];
+    }
   } catch (error) {
+    // outcome: fault. A tree or a list that cannot be read is not a clean tree.
     console.error(`silent defaults: could not read ${root}: ${error.message}`);
     process.exit(2);
   }
-  for (const hit of found) console.log(`${hit.file}:${hit.line}: ${hit.rule}: ${MESSAGES[hit.rule]}`);
-  const summary = `silent defaults: ${found.length} unannotated hit${found.length === 1 ? '' : 's'}; mark a deliberate default with \`allow-default: <reason>\``;
-  if (report) console.log(`${summary} (report mode)`);
-  else if (found.length) {
+  const { found, stale, kept } = result;
+  for (const hit of found) console.log(`${hit.file}:${hit.line}: ${hit.rule}: ${explain(hit)}`);
+  for (const [file, entry] of stale) console.log(`${LIST}: lists a suppression that ${file} no longer has; delete its line or run this lint with --prune: ${entry}`);
+  const owed = kept.length ? ` ${kept.length} unproven suppression${kept.length === 1 ? ' is' : 's are'} still listed in ${LIST}, each to be fixed or proven.` : '';
+  const count = found.length + stale.length;
+  const summary = `silent defaults: ${found.length} hit${found.length === 1 ? '' : 's'}${stale.length ? ` and ${stale.length} stale list line${stale.length === 1 ? '' : 's'}` : ''}.${owed}\n${ADVICE}`;
+  if (report) console.log(`${summary}\n(report mode)`);
+  else if (count) {
     console.error(summary);
     process.exit(1);
-  } else console.log('silent defaults: no unannotated catch, jq, hasNextPage or amount defaults');
+  } else console.log(`silent defaults: no unproven catch, jq, hasNextPage or amount default.${owed}`);
 }
