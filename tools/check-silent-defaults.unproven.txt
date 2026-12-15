@@ -4,4 +4,3 @@
 # fix the read, or add (test: <path>) or (decided: <issue>) to the comment, then
 # run `node tools/check-silent-defaults.mjs --prune`. Adding a line loosens the
 # check and needs the reviewer's sign-off.
-tools/read-only-browser.js	catch { return null; } // allow-default: an unparseable URL has no target to guard, not a failed read

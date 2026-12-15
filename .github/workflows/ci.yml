@@ -30,6 +30,7 @@ jobs:
       # A failed read that silently becomes empty, zero or done; the lint is a
       # generated copy and is never edited here (tools/check-silent-defaults.source.json).
       - run: node tools/check-silent-defaults.mjs
+      - run: node --test tools/read-only-browser.test.mjs
       - run: python3 site/test_site_copy.py && python3 site/test_feature_map.py && python3 site/test_preview.py && python3 tools/test_verify_signing.py && python3 tools/test_workflows.py
       # The same Node, npm ci and Chromium install deploy-site.yml runs after a
       # deploy, then the deployed walk against the committed pages.
