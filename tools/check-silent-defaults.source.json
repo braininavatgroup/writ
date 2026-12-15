@@ -1,7 +1,7 @@
 {
   "repository": "braininavatgroup/repo-template",
-  "revision": "08576a1b63bdb97e2e56e5e193414267df60b990",
+  "revision": "5cbd1ecc9a45706d5c1d7089fadd6e75d632c475",
   "files": {
-    "tools/check-silent-defaults.mjs": "0e2472aa0397d2f06f3b9f2da02b9de7752b4538be62d17fd7a94ee6c0d69c23"
+    "tools/check-silent-defaults.mjs": "b2faa326fe945ec92fe48bcba3ad1ea97022ca3c6450509568f00fce5708d99d"
   }
 }
