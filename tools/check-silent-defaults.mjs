@@ -7,7 +7,8 @@
 // that makes the read fail, or `(decided: <issue>)`, where the owner decided
 // the behavior. A comment that names neither passes only while it is in
 // tools/check-silent-defaults.unproven.txt, the suppressions a repository
-// had when it took this rule; lines leave that file and none are added.
+// had when it took this rule. Lines leave that file and none are added: the
+// lint cannot see a line arrive, so review holds that part of the rule.
 // This is a source-pattern lint, not proof that every read fails loudly.
 //
 // braininavatgroup/repo-template owns this file. Another repository runs a
@@ -35,9 +36,13 @@ const TEST = /(?:^|\/)(?:test|tests|__tests__|fixtures|node_modules|vendor)\/|[.
 const ALLOW = /allow-default:\s*\S/;
 // The proof a suppression names, after its reason on the same comment line.
 const PROOF = /\((?:test:\s*(\S+)|decided:\s*([A-Z][A-Z0-9]*-\d+))\)/;
-// What `(test: <path>)` may name: a file a test runner would pick up, not a
-// fixture or the source file itself.
-const TEST_FILE = /(?:^|\/)(?:[Tt]ests?|__tests__)\/[^/]|[._-](?:test|spec)\.[^/]+$|(?:^|\/)test[_-][^/]+$|\.bats$/;
+// What `(test: <path>)` may name: a file a test runner would pick up. A test
+// by its name anywhere, or code under a test directory; never a fixture,
+// snapshot or data file, wherever it sits, and never the source file itself.
+const TEST_NAME = /[._-](?:test|spec)\.[^/]+$|(?:^|\/)test[_-][^/]+$|Tests?\.swift$|\.bats$/;
+const TEST_DIRECTORY = /(?:^|\/)(?:[Tt]ests?|__tests__)\/(?:[^/]+\/)*[^/]+\.(?:[cm]?[jt]sx?|py|sh|bash|swift|rb|go)$/;
+const NOT_A_TEST = /(?:^|\/)(?:fixtures?|__fixtures__|testdata|snapshots?|__snapshots__|mocks?|__mocks__)\//;
+const isTestFile = name => !NOT_A_TEST.test(name) && (TEST_NAME.test(name) || TEST_DIRECTORY.test(name));
 
 export const ADVICE = [
   'Fix the read instead of marking it: let the failure throw with its cause, catch only the one error you expect and rethrow the rest, or return an explicit unknown that the caller must handle. A read that decides money, a message or a deletion refuses when it fails.',
@@ -422,7 +427,7 @@ function judge(hits, listed, isTest) {
   for (const hit of hits) {
     let why = null;
     if (!hit.allow) why = 'bare';
-    else if (hit.allow.test) why = TEST_FILE.test(hit.allow.test) && isTest(hit.allow.test) ? null : 'no-test';
+    else if (hit.allow.test) why = isTestFile(hit.allow.test) && isTest(hit.allow.test) ? null : 'no-test';
     else if (!hit.allow.decided) {
       // Two rules hitting one line under one comment are one suppression.
       const unit = `${hit.allow.at}:${hit.line}`;
@@ -586,6 +591,7 @@ if (isMain(import.meta.url)) {
     result = inventory(root);
     if (prune && result.stale.length) {
       fs.writeFileSync(path.join(root, LIST), formatList(result.kept));
+      // outcome: notice. These lines were just removed, which is what --prune is for; the run goes on to judge the tree.
       console.log(`silent defaults: removed ${result.stale.length} line${result.stale.length === 1 ? '' : 's'} from ${LIST} that no unproven suppression matches any more`);
       result.stale = [];
     }
