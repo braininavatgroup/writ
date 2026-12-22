@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# The fast check, a few seconds: Claude Code runs it before it finishes
+# (.claude/hooks/stop-check.mjs) and biv-ship before every push (BIV-2339).
+# tools/check.sh, the full check CI runs, starts with it.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+node tools/check-silent-defaults.mjs
+python3 tools/check_feature_map.py
+python3 site/test_site_copy.py
+python3 site/test_preview.py
+python3 tools/test_verify_signing.py
+python3 tools/test_workflows.py
+# Syntax only, in a tenth of a second; `tools/check.sh swift` compiles and tests.
+if command -v swiftc >/dev/null; then
+  swiftc -frontend -parse Sources/Writ/*.swift Tests/WritTests/*.swift
+else
+  echo "no Swift here, so the Swift files were not parsed; CI's macOS job builds and tests them"
+fi

@@ -37,4 +37,4 @@ jobs:
           # No `| head`: on the hosted image xcodebuild aborts on the closed pipe
           # (SIGPIPE, exit 134) and pipefail fails the job before swift test.
           xcodebuild -version
-          swift test
+          tools/check.sh swift

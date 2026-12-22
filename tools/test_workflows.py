@@ -72,6 +72,10 @@ class HostedMacos(unittest.TestCase):
         self.assertIn('test "$SWIFT" = success ||', ci["ci"])
         self.assertNotIn("skipped) ;;", ci["ci"])
 
+    def test_ci_runs_both_halves_of_the_one_check(self):
+        self.assertIn("run: tools/check.sh source\n", jobs("ci.yml")["check"])
+        self.assertRegex(jobs("native.yml")["swift-test"], r"(?m)^          tools/check\.sh swift$")
+
     def test_ci_calls_this_commits_native_lane(self):
         # A local path, so a pull request that edits native.yml tests its own copy.
         job = jobs("ci.yml")["swift-test"]

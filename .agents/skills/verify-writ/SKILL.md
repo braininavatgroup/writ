@@ -5,16 +5,20 @@ description: Verify Writ without disturbing the active Mac; drive its real UI on
 
 # Verify Writ
 
-From the repository root, first run the source and site checks. These are the
-default verification on Bradley's active Mac:
+Run these from the repository root, in order, and stop at the first failure.
+They are the default verification on Bradley's active Mac: none of them opens
+the app or touches its audio.
 
-```bash
-python3 site/test_site_copy.py
-python3 site/test_feature_map.py
-python3 site/test_preview.py
-swift test
-tools/live site
-```
+| Step | Command | Proves |
+|---|---|---|
+| 1. Fast check | `tools/pre-push` | The silent-default lint, the feature map, site copy, signing and workflow rules, and Swift syntax, in a few seconds. Claude Code runs it before it finishes, and biv-ship before a push |
+| 2. Full check | `tools/check.sh` | The site and live-check tests, then the app builds and its tests pass: device order, lid rules, shortcuts, updates and panel construction. About 40 seconds; needs Xcode |
+| 3. The app bundle | `WRIT_UPDATE_FEED= WRIT_SUPPORT_EMAIL= WRIT_ERROR_REPORT_URL= ./build.sh --fast` | The app assembles and signs into `dist/Writ.app`. Do not open it here |
+| 4. The site | `npm ci && npx playwright install chromium && tools/live site browser` | What production serves now, read-only: pages, links, the update feed, the DMG's checksum and a headless walk. Look at the screenshots in `.context/verification/` |
+
+Put each command, its result and the commit on the issue. What none of them
+proves: the menu bar item, the panel, real audio switching and real devices.
+Record those as unverified unless the isolated host below ran them.
 
 Do not launch Writ, order a window onscreen, use computer control, invoke global
 shortcuts, replace or quit the installed app, change preferences, select audio
