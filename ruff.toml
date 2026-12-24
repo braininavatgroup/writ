@@ -1,0 +1,20 @@
+# Python's part of the rule that a failed read is never an empty answer
+# (BIV-2256). tools/check-python.sh runs it. braininavatgroup/repo-template owns
+# this file and copies it to every repository with Python; change it there.
+#
+# These rules flag catching every error, and passing or continuing after one.
+# They do not flag one named error that returns an empty value, so a read that
+# decides something also needs a test that makes it fail.
+target-version = "py314"
+
+[lint]
+select = [
+  "BLE001", # catches every error
+  "E722",   # `except:` with no error named
+  "S110",   # catches and passes
+  "S112",   # catches and continues
+  "PGH004", # a `# noqa` that names no rule
+  "RUF100", # a `# noqa` for a rule above that no longer fires there
+]
+# Rules a repository's comments name that this file does not turn on.
+external = ["E4", "E731", "F"]

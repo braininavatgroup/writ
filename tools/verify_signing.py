@@ -126,7 +126,7 @@ def main():
         notary_history(os.environ["APPLE_ID"], os.environ["APPLE_TEAM_ID"],
                        os.environ["APPLE_APP_SPECIFIC_PASSWORD"])
         print("PASS: Apple notarization history authenticated read; no submission or release.")
-    except Exception:
+    except Exception:  # noqa: BLE001 BIV-2256
         # Even parser/subprocess exceptions must not echo secret-bearing input.
         print("FAIL: signing credential verification; no values or service response logged.", file=sys.stderr)
         return 1

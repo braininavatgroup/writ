@@ -6,7 +6,9 @@
 // It costs a session nothing when there is nothing new to judge: it skips a
 // tree that is the same as main's, one that already passed, and a turn that
 // only waits for its subagents. One failing tree sends a session back once, so
-// a failure Claude cannot fix still lets it stop and say so.
+// a failure Claude cannot fix still lets it stop and say so. Adding a new file
+// to git counts as new: a check that lists files with `git ls-files` could not
+// see it before.
 //
 // braininavatgroup/repo-template owns this file; other repositories hold a copy
 // written by its tools/agent-basics.mjs. Change it there.
@@ -39,6 +41,8 @@ function workingTree() {
   }
 }
 
+const untracked = () => git(['ls-files', '--others', '--exclude-standard']);
+
 function mainTree() {
   const base = spawnSync('git', ['merge-base', 'HEAD', 'origin/main'], { cwd: root, encoding: 'utf8' });
   // No origin/main or no shared history: nothing to compare with, so check.
@@ -51,13 +55,14 @@ const tree = waiting ? undefined : workingTree();
 if (!waiting && tree !== mainTree()) {
   const stateFile = gitPath('stop-check.json');
   const last = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8')) : {};
-  if (last.tree !== tree || !last.passed) {
+  const state = `${tree}\n${untracked()}`;
+  if (last.state !== state || !last.passed) {
     const run = spawnSync(join(root, CHECK), { cwd: root, encoding: 'utf8', timeout: LIMIT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
     const passed = run.status === 0;
-    writeFileSync(stateFile, JSON.stringify({ tree, passed, session: input.session_id }));
+    writeFileSync(stateFile, JSON.stringify({ state, passed, session: input.session_id }));
     if (!passed) {
       const why = run.error ? run.error.message : `exit ${run.status ?? run.signal}`;
-      if (last.tree === tree && last.session === input.session_id) {
+      if (last.state === state && last.session === input.session_id) {
         console.log(JSON.stringify({ systemMessage: `${CHECK} still fails (${why}). Claude was already told once.` }));
       } else {
         console.error(`${CHECK} failed (${why}). Fix what it reports before you finish. If you cannot, say so and why in your final message.\n\n${`${run.stdout ?? ''}${run.stderr ?? ''}`.slice(-4000)}`);

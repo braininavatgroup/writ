@@ -6,6 +6,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 node tools/check-silent-defaults.mjs
+tools/check-python.sh
 python3 tools/check_feature_map.py
 python3 site/test_site_copy.py
 python3 site/test_preview.py
